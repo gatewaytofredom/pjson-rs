@@ -34,11 +34,11 @@ jobs:
             target: aarch64
             args: --release --compatibility manylinux2014
             run_tests: true
-          - os: macos-14
+          - os: macos-15
             target: aarch64
             args: --release
             run_tests: true
-          - os: macos-14
+          - os: macos-15
             target: x86_64
             args: --release --target x86_64-apple-darwin
             run_tests: false
