@@ -1,14 +1,13 @@
 # pjson-rs
 
-SIMD-accelerated (AVX2 / SSE2 / ARM64 NEON) streaming partial JSON parser for Python — a zero-dependency Rust/PyO3 drop-in replacement for `partial-json-parser` plus a stateful $O(N)$ `StreamParser`, built for LLM tool-call streaming (`vLLM`, `SGLang`, `LangChain`, and AI agents).
+[![CI](https://github.com/gatewaytofredom/pjson-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/gatewaytofredom/pjson-rs/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/pjson-rs.svg)](https://pypi.org/project/pjson-rs/)
+[![Python Versions](https://img.shields.io/pypi/pyversions/pjson-rs.svg)](https://pypi.org/project/pjson-rs/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/gatewaytofredom/pjson-rs/blob/main/LICENSE)
 
-- **14×–16× faster** single-shot `loads` / `raw_decode` vs `partial-json-parser`
-- **100×–330× faster** stateful $O(N)$ streaming (`StreamParser.complete()`) on 1 KB–8 KB chunked streams
-- **Drop-in `Allow` bitflags** (1:1 with `partial_json_parser.core.options.Allow`)
-- **Single-pass `raw_decode(s, allow) -> (obj, end_char_idx)`** — handles trailing data & Unicode char offsets without catching `JSONDecodeError`
-- **Pythonic `cp39-abi3` wheel** (~270 KB, works on Python 3.9–3.14+, free-threaded ready with `gil_used = false`)
-- **Accepts `str | bytes | bytearray`** (including multi-byte UTF-8 split across `bytes` chunks in `StreamParser.feed`)
-- **Uniform `json.JSONDecodeError`** — never leaks `AssertionError`, `IndexError`, or lone UTF-16 surrogates
+Parse incomplete JSON while an LLM is still streaming it — **15×–300× faster** than pure-Python partial JSON parsers.
+
+When a model streams structured output or tool arguments, standard `json.loads()` fails until the final `}` arrives. `pjson-rs` parses partial JSON safely at any point in the stream, with a drop-in API for `partial-json-parser` and a streaming parser for long tool calls.
 
 ## Install
 
@@ -16,57 +15,71 @@ SIMD-accelerated (AVX2 / SSE2 / ARM64 NEON) streaming partial JSON parser for Py
 pip install pjson-rs
 ```
 
-## Quick Start
+Prebuilt wheels are included for Linux, macOS, and Windows (Python 3.9+, no Rust toolchain needed).
 
-### Drop-in `partial-json-parser` & vLLM/SGLang `raw_decode`
+## Usage
+
+### Parse incomplete JSON in one line
+
+```python
+import pjson_rs
+
+pjson_rs.loads('{"name": "Alice", "tags": ["py')
+# {'name': 'Alice', 'tags': ['py']}
+
+# Also accepts bytes / bytearray directly
+pjson_rs.loads(b'{"done": tr')
+# {'done': True}
+```
+
+### Stream chunks as tokens arrive
+
+For long tool calls or high-concurrency servers, `StreamParser` only scans each new chunk instead of re-parsing the whole string from the start:
+
+```python
+import pjson_rs
+
+parser = pjson_rs.StreamParser()
+for chunk in ['{"city": "Par', 'is", "temp": 21}']:
+    parser.feed(chunk)
+    valid_json = parser.complete()  # '{"city": "Par"}' -> '{"city": "Paris", "temp": 21}'
+
+parser.loads()  # {'city': 'Paris', 'temp': 21}
+parser.done()   # True
+```
+
+### Drop-in replacement for `partial-json-parser` (vLLM / SGLang)
 
 ```python
 import pjson_rs
 from pjson_rs import Allow
 
-# Drop-in replacement for partial_json_parser.loads
-obj = pjson_rs.loads('{"tool": "write_file", "path": "src/main.rs", "content": "fn main', Allow.ALL)
-# {'tool': 'write_file', 'path': 'src/main.rs', 'content': 'fn main'}
+# Same Allow bitflags as partial-json-parser
+pjson_rs.loads('{"msg": "hello', Allow.STR | Allow.OBJ)
 
-# Single-pass raw_decode with trailing text & exact Python char offset
-text = '{"emoji": "🚀", "n": 42}  trailing text'
+# Single-pass raw_decode: handles trailing text and returns exact char offset
+text = '{"answer": 42}  trailing prose'
 obj, end_idx = pjson_rs.raw_decode(text, Allow.ALL)
-assert text[end_idx:] == "  trailing text"
+assert text[end_idx:] == "  trailing prose"
 ```
 
-### Stateful $O(N)$ `StreamParser`
+## Performance
 
-```python
-import pjson_rs
+Compared against `partial-json-parser` on 75%-truncated JSON and 8-byte streaming chunks (`benchmarks/bench.py`):
 
-sp = pjson_rs.StreamParser()
-for chunk in [b'{"cmd": "echo ', b'\xf0\x9f', b'\x9a\x80", "ok": tr', b'ue}']:
-    sp.feed(chunk)
-    healed_json = sp.complete()   # O(1) close, always valid UTF-8 JSON
-
-assert sp.done()
-assert sp.loads() == {"cmd": "echo 🚀", "ok": True}
-sp.reset()  # reuse internal buffers across tool calls
-```
-
-## Benchmarks
-
-8-byte chunk streaming and 75%-truncated single-shot loads (`benchmarks/bench.py`):
-
-| Workload | `partial-json-parser` | `pjson_rs` (Intel i5-12400 AVX2) | `pjson_rs` (Apple M4 NEON) |
+| Workload | `partial-json-parser` | `pjson-rs` (x86-64) | `pjson-rs` (Apple M4) |
 |---|---:|---:|---:|
-| Single-shot `1 KB` | `30.0 µs` (x86) / `26.5 µs` (M4) | **`2.1 µs`** (**14.4×**) | **`1.7 µs`** (**15.3×**) |
-| Single-shot `8 KB` | `200.8 µs` (x86) / `129.9 µs` (M4) | **`14.5 µs`** (**13.9×**) | **`10.9 µs`** (**11.9×**) |
-| Single-shot `32 KB` | `817.2 µs` (x86) / `605.1 µs` (M4) | **`49.5 µs`** (**16.5×**) | **`43.3 µs`** (**14.0×**) |
-| Streaming `1 KB` (139 × 8B) | `3.56 ms` (x86) / `2.16 ms` (M4) | `0.25 ms` (`raw_decode`, **14.2×**) · **`0.02 ms`** (`StreamParser`, **162×**) | `0.18 ms` (**12.0×**) · **`0.02 ms`** (**108×**) |
-| Streaming `8 KB` (1,041 × 8B) | `130.5 ms` (x86) / `91.8 ms` (M4) | `9.46 ms` (`raw_decode`, **13.8×**) · **`0.39 ms`** (`StreamParser`, **333×**) | `8.25 ms` (**11.1×**) · **`0.31 ms`** (**298×**) |
+| Single-shot `1 KB` | `30.0 µs` / `26.5 µs` | **`2.1 µs`** (**14×**) | **`1.7 µs`** (**15×**) |
+| Single-shot `8 KB` | `200.8 µs` / `129.9 µs` | **`14.5 µs`** (**14×**) | **`10.9 µs`** (**12×**) |
+| Single-shot `32 KB` | `817.2 µs` / `605.1 µs` | **`49.5 µs`** (**17×**) | **`43.3 µs`** (**14×**) |
+| Streaming `1 KB` (8B chunks) | `3.56 ms` / `2.16 ms` | **`0.02 ms`** (**162×**) | **`0.02 ms`** (**108×**) |
+| Streaming `8 KB` (8B chunks) | `130.5 ms` / `91.8 ms` | **`0.39 ms`** (**333×**) | **`0.31 ms`** (**298×**) |
 
-## ABI & Verification
+## Under the hood
 
-- `cp39-abi3` Limited API verified with `abi3audit --strict`
-- PEP 561 typed (`py.typed` + `__init__.pyi`) verified with `mypy --strict` and `stubtest`
-- Rust SIMD alignment tests (`cargo test --lib`) across AVX2, SSE2, and ARM64 NEON
-- Differential property-based testing (`hypothesis`), split-UTF-8, 8-thread concurrency, and `tracemalloc` leak tests
+- Written in Rust (PyO3) with zero external runtime dependencies and SIMD string scanning (AVX2 / SSE2 / ARM64 NEON)
+- Ships as a compact `cp39-abi3` wheel (~270 KB) with PEP 561 type stubs (`py.typed` + `__init__.pyi`)
+- Always raises `json.JSONDecodeError` on invalid syntax and preserves valid UTF-8 across split multi-byte chunks and truncated surrogates
 
 ## License
 
