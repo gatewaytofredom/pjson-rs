@@ -80,12 +80,21 @@ pub struct DirectParser<'a, 'py> {
     pos: usize,
     allow: u32,
     max_depth: usize,
+    markdown_fence: bool,
+    trailing_commas: bool,
     depth: usize,
     scratch: Vec<u8>,
 }
 
 impl<'a, 'py> DirectParser<'a, 'py> {
-    pub fn new(py: Python<'py>, src: &'a str, allow: u32, max_depth: usize) -> Self {
+    pub fn new(
+        py: Python<'py>,
+        src: &'a str,
+        allow: u32,
+        max_depth: usize,
+        markdown_fence: bool,
+        trailing_commas: bool,
+    ) -> Self {
         Self {
             py,
             src,
@@ -93,6 +102,8 @@ impl<'a, 'py> DirectParser<'a, 'py> {
             pos: 0,
             allow,
             max_depth,
+            markdown_fence,
+            trailing_commas,
             depth: 0,
             scratch: Vec::new(),
         }
@@ -105,12 +116,19 @@ impl<'a, 'py> DirectParser<'a, 'py> {
 
     pub fn parse_root(&mut self, allow_trailing: bool) -> Result<(Py<PyAny>, usize), ParseError> {
         self.skip_ws();
+        if self.markdown_fence {
+            if let Some(start) = find_json_start_in_fence(&self.bytes[self.pos..]) {
+                self.pos += start;
+            } else {
+                return Err(ParseError::new("Expecting value", self.pos));
+            }
+        }
         if self.pos >= self.bytes.len() {
             return Err(ParseError::new("Expecting value", self.pos));
         }
         let val = self.parse_value()?;
         let end_byte = self.pos;
-        if !allow_trailing {
+        if !allow_trailing && !self.markdown_fence {
             self.skip_ws();
             if self.pos < self.bytes.len() {
                 return Err(ParseError::new("Extra data", self.pos));
@@ -190,6 +208,7 @@ impl<'a, 'py> DirectParser<'a, 'py> {
         }
         self.pos += 1; // skip '{'
         let dict = PyDict::new(self.py);
+        let mut after_comma = false;
 
         loop {
             self.skip_ws();
@@ -201,6 +220,13 @@ impl<'a, 'py> DirectParser<'a, 'py> {
                 return Err(ParseError::new("Unterminated object", self.pos));
             }
             if self.bytes[self.pos] == b'}' {
+                if after_comma && !self.trailing_commas {
+                    self.depth -= 1;
+                    return Err(ParseError::new(
+                        "Expecting property name enclosed in double quotes",
+                        self.pos,
+                    ));
+                }
                 self.pos += 1;
                 self.depth -= 1;
                 return Ok(dict.into_any().unbind());
@@ -282,6 +308,7 @@ impl<'a, 'py> DirectParser<'a, 'py> {
             match self.bytes[self.pos] {
                 b',' => {
                     self.pos += 1;
+                    after_comma = true;
                 }
                 b'}' => {
                     self.pos += 1;
@@ -303,6 +330,7 @@ impl<'a, 'py> DirectParser<'a, 'py> {
         }
         self.pos += 1; // skip '['
         let list = PyList::empty(self.py);
+        let mut after_comma = false;
 
         loop {
             self.skip_ws();
@@ -314,6 +342,10 @@ impl<'a, 'py> DirectParser<'a, 'py> {
                 return Err(ParseError::new("Unterminated array", self.pos));
             }
             if self.bytes[self.pos] == b']' {
+                if after_comma && !self.trailing_commas {
+                    self.depth -= 1;
+                    return Err(ParseError::new("Expecting value", self.pos));
+                }
                 self.pos += 1;
                 self.depth -= 1;
                 return Ok(list.into_any().unbind());
@@ -345,6 +377,7 @@ impl<'a, 'py> DirectParser<'a, 'py> {
             match self.bytes[self.pos] {
                 b',' => {
                     self.pos += 1;
+                    after_comma = true;
                 }
                 b']' => {
                     self.pos += 1;
@@ -645,6 +678,47 @@ impl<'a, 'py> DirectParser<'a, 'py> {
             .map(|o| o.unbind())
             .map_err(|_| ParseError::new("Invalid integer", err_pos))
     }
+}
+
+/// Finds the byte offset of the first JSON root (`{` or `[`) after optional
+/// leading prose and/or a markdown ```` ```json ```` code fence.
+pub fn find_json_start_in_fence(bytes: &[u8]) -> Option<usize> {
+    let mut i = skip_ws_fast(bytes);
+    if i >= bytes.len() {
+        return None;
+    }
+    if bytes[i] == b'{' || bytes[i] == b'[' {
+        return Some(i);
+    }
+    // Look for a ``` fence first; if present, skip past its header line.
+    let mut j = i;
+    while j + 2 < bytes.len() {
+        if bytes[j] == b'`' && bytes[j + 1] == b'`' && bytes[j + 2] == b'`' {
+            j += 3;
+            while j < bytes.len() && bytes[j] != b'\n' {
+                j += 1;
+            }
+            if j < bytes.len() {
+                j += 1; // skip '\n'
+            }
+            j += skip_ws_fast(&bytes[j..]);
+            if j < bytes.len() && (bytes[j] == b'{' || bytes[j] == b'[') {
+                return Some(j);
+            }
+            return None;
+        }
+        if bytes[j] == b'{' || bytes[j] == b'[' {
+            return Some(j);
+        }
+        j += 1;
+    }
+    while i < bytes.len() {
+        if bytes[i] == b'{' || bytes[i] == b'[' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
 
 #[inline]

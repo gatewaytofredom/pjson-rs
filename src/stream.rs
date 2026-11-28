@@ -1,7 +1,9 @@
 //! O(N) stateful incremental streaming partial JSON parser (`StreamParser`)
 //! and SIMD-accelerated string diff utilities for LLM tool-call streaming.
 
-use crate::parser::{ALLOW_ARR, ALLOW_BOOL, ALLOW_NULL, ALLOW_OBJ, ALLOW_STR};
+use crate::parser::{
+    find_json_start_in_fence, ALLOW_ARR, ALLOW_BOOL, ALLOW_NULL, ALLOW_OBJ, ALLOW_STR,
+};
 use crate::simd::{scan_string_fast, skip_ws_fast};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,7 +36,10 @@ enum LexState {
 pub struct IncrementalState {
     max_depth: usize,
     allow: u32,
+    markdown_fence: bool,
+    trailing_commas: bool,
     started: bool,
+    fence_buf: Vec<u8>,
     state: LexState,
     stack: Vec<Frame>,
     in_key: bool,
@@ -50,11 +55,20 @@ pub struct IncrementalState {
 }
 
 impl IncrementalState {
-    pub fn new(allow: u32, max_depth: usize, initial_cap: usize) -> Self {
+    pub fn new(
+        allow: u32,
+        max_depth: usize,
+        initial_cap: usize,
+        markdown_fence: bool,
+        trailing_commas: bool,
+    ) -> Self {
         Self {
             max_depth: max_depth.max(1),
             allow,
+            markdown_fence,
+            trailing_commas,
             started: false,
+            fence_buf: Vec::new(),
             state: LexState::Value,
             stack: Vec::with_capacity(16),
             in_key: false,
@@ -72,6 +86,7 @@ impl IncrementalState {
 
     pub fn reset(&mut self) {
         self.started = false;
+        self.fence_buf.clear();
         self.state = LexState::Value;
         self.stack.clear();
         self.in_key = false;
@@ -103,11 +118,34 @@ impl IncrementalState {
         if self.error {
             return Err("invalid JSON syntax");
         }
-        let base_offset = self.total_bytes;
+        let mut base_offset = self.total_bytes;
         self.total_bytes += chunk.len();
         if chunk.is_empty() || self.state == LexState::Done {
             return Ok(());
         }
+
+        let owned_chunk: Vec<u8>;
+        let chunk: &[u8] = if self.markdown_fence && !self.started {
+            if !self.fence_buf.is_empty() {
+                self.fence_buf.extend_from_slice(chunk);
+                if let Some(start) = find_json_start_in_fence(&self.fence_buf) {
+                    owned_chunk = self.fence_buf[start..].to_vec();
+                    base_offset = self.total_bytes - owned_chunk.len();
+                    self.fence_buf.clear();
+                    &owned_chunk
+                } else {
+                    return Ok(());
+                }
+            } else if let Some(start) = find_json_start_in_fence(chunk) {
+                base_offset += start;
+                &chunk[start..]
+            } else {
+                self.fence_buf.extend_from_slice(chunk);
+                return Ok(());
+            }
+        } else {
+            chunk
+        };
 
         let mut i = 0;
         let len = chunk.len();
@@ -132,8 +170,13 @@ impl IncrementalState {
                                 if top.expect_key {
                                     if b == b'}' {
                                         if top.has_any_item {
-                                            self.error = true;
-                                            return Err("trailing comma in object");
+                                            if !self.trailing_commas {
+                                                self.error = true;
+                                                return Err("trailing comma in object");
+                                            }
+                                            if self.raw_buf.last() == Some(&b',') {
+                                                self.raw_buf.pop();
+                                            }
                                         }
                                         self.raw_buf.push(b'}');
                                         self.pop_frame(base_offset + i + 1);
@@ -201,7 +244,16 @@ impl IncrementalState {
                                     self.error = true;
                                     return Err("expected ',' or ']'");
                                 }
-                                if b == b']' && !top.has_any_item {
+                                if b == b']' {
+                                    if top.has_any_item {
+                                        if !self.trailing_commas {
+                                            self.error = true;
+                                            return Err("trailing comma in array");
+                                        }
+                                        if self.raw_buf.last() == Some(&b',') {
+                                            self.raw_buf.pop();
+                                        }
+                                    }
                                     self.raw_buf.push(b']');
                                     self.pop_frame(base_offset + i + 1);
                                     i += 1;
@@ -553,8 +605,20 @@ pub fn extract_intermediate_diff(curr: &str, old: &str) -> String {
     curr_no_suf[prefix.len()..].to_string()
 }
 
-pub fn complete_one_shot(s: &str, allow: u32, max_depth: usize) -> Result<String, &'static str> {
-    let mut st = IncrementalState::new(allow, max_depth, s.len() + 16);
+pub fn complete_one_shot(
+    s: &str,
+    allow: u32,
+    max_depth: usize,
+    markdown_fence: bool,
+    trailing_commas: bool,
+) -> Result<String, &'static str> {
+    let mut st = IncrementalState::new(
+        allow,
+        max_depth,
+        s.len() + 16,
+        markdown_fence,
+        trailing_commas,
+    );
     st.feed(s.as_bytes())?;
     Ok(st.complete_json())
 }

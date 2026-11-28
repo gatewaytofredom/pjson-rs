@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "pjson-rs"
-version = "0.1.0"
+version = "0.1.1"
 description = "Fast streaming partial JSON parser for LLM outputs in Python"
 readme = "README.md"
 license = { text = "MIT" }

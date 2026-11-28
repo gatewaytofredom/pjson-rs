@@ -30,10 +30,18 @@ jobs:
             target: x86_64
             args: --release --compatibility manylinux2014
             run_tests: true
+          - os: ubuntu-latest
+            target: musl-x86_64
+            args: --release --compatibility musllinux_1_2
+            run_tests: false
           - os: ubuntu-24.04-arm
             target: aarch64
             args: --release --compatibility manylinux2014
             run_tests: true
+          - os: ubuntu-24.04-arm
+            target: musl-aarch64
+            args: --release --compatibility musllinux_1_2
+            run_tests: false
           - os: macos-15
             target: aarch64
             args: --release
@@ -70,7 +78,7 @@ jobs:
           python -m pip install dist/*.whl
           pytest -v
       - name: Static typing, stubtest, and abi3audit (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.run_tests
         run: |
           ruff format --check python tests
           ruff check python tests

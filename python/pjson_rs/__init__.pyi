@@ -29,11 +29,30 @@ class Allow(IntFlag):
     COLLECTION = 12
     ALL = 511
 
-def loads(s: _InputData, allow: int = ..., max_depth: int = ...) -> Any: ...
+def loads(
+    s: _InputData,
+    allow: int = ...,
+    max_depth: int = ...,
+    *,
+    markdown_fence: bool = ...,
+    trailing_commas: bool = ...,
+) -> Any: ...
 def raw_decode(
-    s: _InputData, allow: int = ..., max_depth: int = ...
+    s: _InputData,
+    allow: int = ...,
+    max_depth: int = ...,
+    *,
+    markdown_fence: bool = ...,
+    trailing_commas: bool = ...,
 ) -> tuple[Any, int]: ...
-def complete(s: _InputData, allow: int = ..., max_depth: int = ...) -> str: ...
+def complete(
+    s: _InputData,
+    allow: int = ...,
+    max_depth: int = ...,
+    *,
+    markdown_fence: bool = ...,
+    trailing_commas: bool = ...,
+) -> str: ...
 def find_common_prefix(s1: str, s2: str) -> str: ...
 def extract_intermediate_diff(curr: str, old: str) -> str: ...
 
@@ -44,6 +63,9 @@ class StreamParser:
         allow: int = ...,
         max_depth: int = ...,
         initial_capacity: int = ...,
+        *,
+        markdown_fence: bool = ...,
+        trailing_commas: bool = ...,
     ) -> StreamParser: ...
     def feed(self, delta: _InputData) -> None: ...
     def complete(self) -> str: ...

@@ -1,6 +1,6 @@
 [package]
 name = "pjson-rs"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 description = "Zero-dependency SIMD-accelerated streaming partial JSON parser for Python (drop-in partial-json-parser replacement + O(N) StreamParser)"

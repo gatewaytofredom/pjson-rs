@@ -243,3 +243,31 @@ def test_no_memory_leak_over_iterations():
     total_diff = sum(stat.size_diff for stat in snap2.compare_to(snap1, "lineno"))
     # Allow small interpreter/cache noise, fail on real leaks (>512 KB).
     assert total_diff < 512 * 1024, f"possible memory leak: +{total_diff} bytes"
+
+
+def test_markdown_fence_and_trailing_commas():
+    fenced = 'Sure! Here is the JSON:\n```json\n{"a": 1, "b": [2, 3,],}\n```\nDone!'
+    assert pjson_rs.loads(fenced, markdown_fence=True, trailing_commas=True) == {
+        "a": 1,
+        "b": [2, 3],
+    }
+    assert (
+        pjson_rs.complete(fenced, markdown_fence=True, trailing_commas=True)
+        == '{"a":1,"b":[2,3]}'
+    )
+
+    # Strict by default: trailing comma raises JSONDecodeError when trailing_commas=False.
+    with pytest.raises(json.JSONDecodeError):
+        pjson_rs.loads('{"a": 1,}')
+    with pytest.raises(json.JSONDecodeError):
+        pjson_rs.loads("[1, 2,]")
+
+    # Streaming markdown fence + trailing commas across split chunks.
+    sp = pjson_rs.StreamParser(markdown_fence=True, trailing_commas=True)
+    for ch in ["Here you go:\n``", '`json\n{"x": [1, 2,], "ok": tr', "ue,}\n```"]:
+        sp.feed(ch)
+        snap = sp.complete()
+        if snap:
+            json.loads(snap)
+    assert sp.done()
+    assert sp.loads() == {"x": [1, 2], "ok": True}

@@ -52,15 +52,17 @@ fn json_decode_err(py: Python<'_>, msg: &'static str, doc: &str, byte_pos: usize
 /// Parse potentially incomplete JSON (`str`, `bytes`, or `bytearray`) directly
 /// into Python objects. Drop-in replacement for `partial_json_parser.loads`.
 #[pyfunction]
-#[pyo3(signature = (s, allow = ALLOW_ALL, max_depth = 512))]
+#[pyo3(signature = (s, allow = ALLOW_ALL, max_depth = 512, *, markdown_fence = false, trailing_commas = false))]
 fn loads(
     py: Python<'_>,
     s: &Bound<'_, PyAny>,
     allow: u32,
     max_depth: usize,
+    markdown_fence: bool,
+    trailing_commas: bool,
 ) -> PyResult<Py<PyAny>> {
     let text = extract_utf8(s)?;
-    let mut p = DirectParser::new(py, &text, allow, max_depth);
+    let mut p = DirectParser::new(py, &text, allow, max_depth, markdown_fence, trailing_commas);
     match p.parse_root(false) {
         Ok((val, _)) => Ok(val),
         Err(e) => Err(e.into_py_err(py, &text)),
@@ -71,15 +73,17 @@ fn loads(
 /// `(obj, end_char_idx)`, tolerating trailing data after a complete JSON value
 /// in a single pass. Direct replacement for vLLM/SGLang's `partial_json_loads`.
 #[pyfunction]
-#[pyo3(signature = (s, allow = ALLOW_ALL, max_depth = 512))]
+#[pyo3(signature = (s, allow = ALLOW_ALL, max_depth = 512, *, markdown_fence = false, trailing_commas = false))]
 fn raw_decode(
     py: Python<'_>,
     s: &Bound<'_, PyAny>,
     allow: u32,
     max_depth: usize,
+    markdown_fence: bool,
+    trailing_commas: bool,
 ) -> PyResult<(Py<PyAny>, usize)> {
     let text = extract_utf8(s)?;
-    let mut p = DirectParser::new(py, &text, allow, max_depth);
+    let mut p = DirectParser::new(py, &text, allow, max_depth, markdown_fence, trailing_commas);
     match p.parse_root(true) {
         Ok((val, end_byte)) => Ok((val, byte_to_char_pos(&text, end_byte))),
         Err(e) => Err(e.into_py_err(py, &text)),
@@ -88,15 +92,18 @@ fn raw_decode(
 
 /// Heal truncated JSON (`str`, `bytes`, or `bytearray`) and return a valid JSON string.
 #[pyfunction]
-#[pyo3(signature = (s, allow = ALLOW_ALL, max_depth = 512))]
+#[pyo3(signature = (s, allow = ALLOW_ALL, max_depth = 512, *, markdown_fence = false, trailing_commas = false))]
 fn complete(
     py: Python<'_>,
     s: &Bound<'_, PyAny>,
     allow: u32,
     max_depth: usize,
+    markdown_fence: bool,
+    trailing_commas: bool,
 ) -> PyResult<String> {
     let text = extract_utf8(s)?;
-    complete_one_shot(&text, allow, max_depth).map_err(|msg| json_decode_err(py, msg, &text, 0))
+    complete_one_shot(&text, allow, max_depth, markdown_fence, trailing_commas)
+        .map_err(|msg| json_decode_err(py, msg, &text, 0))
 }
 
 /// Fast common prefix between two strings (O(N) SWAR).
@@ -119,6 +126,8 @@ struct StreamParser {
     inner: IncrementalState,
     allow: u32,
     max_depth: usize,
+    markdown_fence: bool,
+    trailing_commas: bool,
     raw_text: String,
     utf8_pending: Vec<u8>,
 }
@@ -168,12 +177,26 @@ impl StreamParser {
 #[pymethods]
 impl StreamParser {
     #[new]
-    #[pyo3(signature = (allow = ALLOW_ALL, max_depth = 512, initial_capacity = 512))]
-    fn new(allow: u32, max_depth: usize, initial_capacity: usize) -> Self {
+    #[pyo3(signature = (allow = ALLOW_ALL, max_depth = 512, initial_capacity = 512, *, markdown_fence = false, trailing_commas = false))]
+    fn new(
+        allow: u32,
+        max_depth: usize,
+        initial_capacity: usize,
+        markdown_fence: bool,
+        trailing_commas: bool,
+    ) -> Self {
         Self {
-            inner: IncrementalState::new(allow, max_depth, initial_capacity),
+            inner: IncrementalState::new(
+                allow,
+                max_depth,
+                initial_capacity,
+                markdown_fence,
+                trailing_commas,
+            ),
             allow,
             max_depth,
+            markdown_fence,
+            trailing_commas,
             raw_text: String::with_capacity(initial_capacity),
             utf8_pending: Vec::with_capacity(4),
         }
@@ -215,7 +238,14 @@ impl StreamParser {
         if snap.is_empty() {
             return Ok(py.None());
         }
-        let mut p = DirectParser::new(py, &snap, self.allow, self.max_depth);
+        let mut p = DirectParser::new(
+            py,
+            &snap,
+            self.allow,
+            self.max_depth,
+            self.markdown_fence,
+            self.trailing_commas,
+        );
         match p.parse_root(true) {
             Ok((val, _)) => Ok(val),
             Err(e) => Err(e.into_py_err(py, &snap)),
