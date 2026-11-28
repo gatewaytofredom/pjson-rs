@@ -1,0 +1,18 @@
+[package]
+name = "pjson-rs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Zero-dependency SIMD-accelerated streaming partial JSON parser for Python (drop-in partial-json-parser replacement + O(N) StreamParser)"
+
+[lib]
+name = "_pjson_rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.28", features = ["abi3-py39"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
